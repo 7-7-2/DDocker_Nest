@@ -204,7 +204,7 @@ export class BrandService {
       const brandId = await this.resolveBrandId(brandIdentifier);
       if (!brandId) return [];
 
-      const cacheKey = `brand:popular:${brandId}`;
+      const cacheKey = REDIS_KEYS.BRAND.POPULAR(brandId);
       const TTL_24H = 86400;
 
       return await this.redisService.getOrSet(cacheKey, TTL_24H, async () => {
