@@ -1,0 +1,50 @@
+     execution: local
+        script: popular-post.js
+ web dashboard: http://127.0.0.1:5665
+        output: -
+
+     scenarios: (100.00%) 1 scenario, 400 max VUs, 6m0s max duration (incl. graceful stop):
+              * default: Up to 400 looping VUs for 5m30s over 11 stages (gracefulRampDown: 30s, gracefulStop: 30s)
+
+
+
+  █ THRESHOLDS
+
+    http_req_duration
+    ✓ 'p(95)<300' p(95)=233.38ms
+    ✓ 'p(99)<500' p(99)=258.48ms
+
+    http_req_failed
+    ✓ 'rate<0.01' rate=0.00%
+
+
+  █ TOTAL RESULTS
+
+    checks_total.......: 525721  1598.58242/s
+    checks_succeeded...: 100.00% 525721 out of 525721
+    checks_failed......: 0.00%   0 out of 525721
+
+    ✓ status is 200
+
+    HTTP
+    http_req_duration..............: avg=99.79ms  min=-23883209ns med=79.75ms max=2.83s p(90)=211.11ms p(95)=233.38ms
+      { expected_response:true }...: avg=99.79ms  min=-23883209ns med=79.75ms max=2.83s p(90)=211.11ms p(95)=233.38ms
+    http_req_failed................: 0.00%  0 out of 525721
+    http_reqs......................: 525721 1598.58242/s
+
+    EXECUTION
+    iteration_duration.............: avg=100.25ms min=945.39µs    med=80.21ms max=2.83s p(90)=211.53ms p(95)=233.62ms
+    iterations.....................: 525721 1598.58242/s
+    vus............................: 399    min=1           max=399
+    vus_max........................: 400    min=400         max=400
+
+    NETWORK
+    data_received..................: 477 MB 1.4 MB/s
+    data_sent......................: 53 MB  162 kB/s
+
+
+
+
+running (5m28.9s), 000/400 VUs, 525721 complete and 0 interrupted iterations
+default ✓ [======================================] 000/400 VUs  5m30s
+
