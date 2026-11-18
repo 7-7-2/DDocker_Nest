@@ -1,0 +1,49 @@
+
+         /\      Grafana   /‾‾/  
+    /\  /  \     |\  __   /  /   
+   /  \/    \    | |/ /  /   ‾‾\ 
+  /          \   |   (  |  (‾)  |
+ / __________ \  |_|\_\  \_____/ 
+
+
+     execution: local
+        script: intake-peak-time.js
+ web dashboard: http://127.0.0.1:5665
+        output: -
+
+     scenarios: (100.00%) 1 scenario, 80 max VUs, 1m50s max duration (incl. graceful stop):
+              * default: Up to 80 looping VUs for 1m20s over 8 stages (gracefulRampDown: 30s, gracefulStop: 30s)
+
+  █ THRESHOLDS 
+
+    http_req_duration
+    ✗ 'p(95)<300' p(95)=1.23s
+    ✗ 'p(99)<500' p(99)=1.47s
+
+    http_req_failed
+    ✓ 'rate<0.01' rate=0.00%
+
+
+  █ TOTAL RESULTS 
+
+    HTTP
+    http_req_duration..............: avg=642.23ms min=20.82ms med=542.9ms  max=1.64s p(90)=1.15s p(95)=1.23s
+      { expected_response:true }...: avg=642.23ms min=20.82ms med=542.9ms  max=1.64s p(90)=1.15s p(95)=1.23s
+    http_req_failed................: 0.00%  0 out of 4992
+    http_reqs......................: 4992   61.588394/s
+
+    EXECUTION
+    iteration_duration.............: avg=642.65ms min=21.04ms med=544.97ms max=1.64s p(90)=1.15s p(95)=1.23s
+    iterations.....................: 4992   61.588394/s
+    vus............................: 7      min=1         max=79
+    vus_max........................: 80     min=80        max=80
+
+    NETWORK
+    data_received..................: 1.8 MB 22 kB/s
+    data_sent......................: 1.4 MB 18 kB/s
+
+
+
+
+running (1m21.1s), 00/80 VUs, 4992 complete and 0 interrupted iterations
+default ✓ [ 100% ] 00/80 VUs  1m20s
