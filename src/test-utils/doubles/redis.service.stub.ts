@@ -1,7 +1,7 @@
 import { RedisService } from '../../providers/redis/redis.service';
 import { Mock } from '../types';
 
-export const createRedisServiceMock = (): Mock<RedisService> => ({
+export const createRedisServiceStub = (): Mock<RedisService> => ({
   get: jest.fn(),
   set: jest.fn(),
   setNx: jest.fn(),

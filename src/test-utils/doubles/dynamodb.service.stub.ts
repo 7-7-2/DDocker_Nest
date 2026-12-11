@@ -1,7 +1,7 @@
 import { DynamoDbService } from '../../providers/dynamodb/dynamodb.service';
 import { Mock } from '../types';
 
-export const createDynamoDbServiceMock = (): Mock<DynamoDbService> => {
+export const createDynamoDbServiceStub = (): Mock<DynamoDbService> => {
   const send = jest.fn();
   return {
     db: {

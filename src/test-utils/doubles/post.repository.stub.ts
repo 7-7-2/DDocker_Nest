@@ -1,8 +1,8 @@
 import { PostRepository } from '../../modules/post/post.repository';
 import { Mock } from '../types';
-import { createQueryRunnerMock } from './mysql.service.mock';
+import { createQueryRunnerStub } from './mysql.service.stub';
 
-export const createPostRepositoryMock = (): Mock<PostRepository> => ({
+export const createPostRepositoryStub = (): Mock<PostRepository> => ({
   findPostDetail: jest.fn(),
   findFollowingPosts: jest.fn(),
   findPostStats: jest.fn(),
@@ -15,5 +15,5 @@ export const createPostRepositoryMock = (): Mock<PostRepository> => ({
   updateUserStatsPostCount: jest.fn(),
   softDeletePost: jest.fn(),
   findPostByIntakeId: jest.fn(),
-  getQueryRunner: jest.fn(() => createQueryRunnerMock()),
+  getQueryRunner: jest.fn(() => createQueryRunnerStub()),
 });

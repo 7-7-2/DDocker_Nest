@@ -1,8 +1,8 @@
 import { CaffeineRepository } from '../../modules/caffeine/caffeine.repository';
 import { Mock } from '../types';
-import { createQueryRunnerMock } from './mysql.service.mock';
+import { createQueryRunnerStub } from './mysql.service.stub';
 
-export const createCaffeineRepositoryMock = (): Mock<CaffeineRepository> => ({
+export const createCaffeineRepositoryStub = (): Mock<CaffeineRepository> => ({
   insertIntake: jest.fn(),
   updateUserStatsSum: jest.fn(),
   findTodayConsumption: jest.fn(),
@@ -10,5 +10,5 @@ export const createCaffeineRepositoryMock = (): Mock<CaffeineRepository> => ({
   softDeleteIntake: jest.fn(),
   findById: jest.fn(),
   findDetailedIntakesInRange: jest.fn(),
-  getQueryRunner: jest.fn(() => createQueryRunnerMock()),
+  getQueryRunner: jest.fn(() => createQueryRunnerStub()),
 });

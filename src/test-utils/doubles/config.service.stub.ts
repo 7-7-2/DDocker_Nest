@@ -1,7 +1,7 @@
 import { ConfigService } from '@nestjs/config';
 import { Mock } from '../types';
 
-export const createConfigServiceMock = (): Mock<ConfigService> => {
+export const createConfigServiceStub = (): Mock<ConfigService> => {
   const config: Record<string, string | number | boolean | object> = {
     ACCESS_TOKEN_SECRET: 'test-access-secret',
     REFRESH_TOKEN_SECRET: 'test-refresh-secret',
