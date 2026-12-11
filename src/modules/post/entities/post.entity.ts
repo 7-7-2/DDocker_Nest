@@ -12,6 +12,7 @@ export interface PostRow {
 }
 
 export interface PostStatsRow {
+  id: number;
   post_id: string;
   like_count: number;
   comment_count: number;

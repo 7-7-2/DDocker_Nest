@@ -61,7 +61,7 @@ export class PostRepository extends BaseRepository {
 
   async findPostStats(postId: string): Promise<PostStatsRow> {
     const query = `
-      SELECT post_id, like_count, comment_count 
+      SELECT id, post_id, like_count, comment_count 
       FROM post_stats 
       WHERE post_id = ? 
     `;

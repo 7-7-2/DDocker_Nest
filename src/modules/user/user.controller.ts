@@ -10,7 +10,7 @@ import {
   UseGuards,
   Res,
 } from '@nestjs/common';
-import { Response } from 'express';
+import type { Response } from 'express';
 import { UserService } from './user.service';
 import { PostService } from '../post/post.service';
 import { UserProfilePostsResponseDto } from './dto/user-profile-posts.dto';
@@ -39,7 +39,7 @@ export class UserController {
   @ApiResponse({ status: 201, description: 'User successfully initialized' })
   async setUserInit(
     @Body() createUserDto: CreateUserDto,
-    @Res() res: Response,
+    @Res({ passthrough: true }) res: Response,
   ) {
     const result = await this.userService.setUserInit(createUserDto);
 
@@ -51,7 +51,7 @@ export class UserController {
       path: '/',
     });
 
-    return res.status(201).send({ data: result.accessToken });
+    return { data: result.accessToken };
   }
 
   @Get('check')
