@@ -1,8 +1,8 @@
 import { UserRepository } from '../../modules/user/user.repository';
 import { Mock } from '../types';
-import { createQueryRunnerMock } from './mysql.service.mock';
+import { createQueryRunnerStub } from './mysql.service.stub';
 
-export const createUserRepositoryMock = (): Mock<UserRepository> => ({
+export const createUserRepositoryStub = (): Mock<UserRepository> => ({
   insertUser: jest.fn(),
   insertInitStats: jest.fn(),
   updateLastNotiRead: jest.fn(),
@@ -15,5 +15,5 @@ export const createUserRepositoryMock = (): Mock<UserRepository> => ({
   patchUserProfile: jest.fn(),
   deleteAccount: jest.fn(),
   checkNickname: jest.fn(),
-  getQueryRunner: jest.fn(() => createQueryRunnerMock()),
+  getQueryRunner: jest.fn(() => createQueryRunnerStub()),
 });

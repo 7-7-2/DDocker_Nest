@@ -2,7 +2,7 @@ import { QueryRunner } from 'typeorm';
 import { MysqlService } from '../../providers/mysql/mysql.service';
 import { Mock } from '../types';
 
-export const createQueryRunnerMock = (): jest.Mocked<QueryRunner> =>
+export const createQueryRunnerStub = (): jest.Mocked<QueryRunner> =>
   ({
     connect: jest.fn(),
     startTransaction: jest.fn(),
@@ -12,10 +12,10 @@ export const createQueryRunnerMock = (): jest.Mocked<QueryRunner> =>
     query: jest.fn(),
   }) as unknown as jest.Mocked<QueryRunner>;
 
-export const createMysqlServiceMock = (): Mock<MysqlService> => ({
+export const createMysqlServiceStub = (): Mock<MysqlService> => ({
   query: jest.fn(),
   execute: jest.fn(),
-  getQueryRunner: jest.fn(() => createQueryRunnerMock()),
+  getQueryRunner: jest.fn(() => createQueryRunnerStub()),
   isResultSetHeader: jest.fn(
     (result: any) =>
       result !== null &&

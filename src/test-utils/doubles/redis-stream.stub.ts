@@ -2,7 +2,7 @@ import { RedisStreamService } from '../../providers/redis/redis-stream.service';
 import { RedisPubSubService } from '../../providers/redis/redis-pubsub.service';
 import { Mock } from '../types';
 
-export const createRedisStreamServiceMock = (): Mock<RedisStreamService> => ({
+export const createRedisStreamServiceStub = (): Mock<RedisStreamService> => ({
   xadd: jest.fn(),
   xgroup: jest.fn(),
   xreadgroup: jest.fn(),
@@ -11,6 +11,6 @@ export const createRedisStreamServiceMock = (): Mock<RedisStreamService> => ({
   xclaim: jest.fn(),
 });
 
-export const createRedisPubSubServiceMock = (): Mock<RedisPubSubService> => ({
+export const createRedisPubSubServiceStub = (): Mock<RedisPubSubService> => ({
   fromChannel: jest.fn(),
 });

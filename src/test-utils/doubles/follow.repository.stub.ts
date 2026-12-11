@@ -1,8 +1,8 @@
 import { FollowRepository } from '../../modules/follow/follow.repository';
 import { Mock } from '../types';
-import { createQueryRunnerMock } from './mysql.service.mock';
+import { createQueryRunnerStub } from './mysql.service.stub';
 
-export const createFollowRepositoryMock = (): Mock<FollowRepository> => ({
+export const createFollowRepositoryStub = (): Mock<FollowRepository> => ({
   follow: jest.fn(),
   updateMutualStatus: jest.fn(),
   unfollow: jest.fn(),
@@ -13,5 +13,5 @@ export const createFollowRepositoryMock = (): Mock<FollowRepository> => ({
   incrementFollowCounts: jest.fn(),
   decrementFollowCounts: jest.fn(),
   getUsernameById: jest.fn(),
-  getQueryRunner: jest.fn(() => createQueryRunnerMock()),
+  getQueryRunner: jest.fn(() => createQueryRunnerStub()),
 });

@@ -1,16 +1,44 @@
-import { TransactionManager } from '../../common/database/transaction.manager';
+import {
+  ConflictException,
+  HttpException,
+  InternalServerErrorException,
+} from '@nestjs/common';
+import { QueryRunner } from 'typeorm';
+import {
+  TransactionManager,
+  TransactionOptions,
+} from '../../common/database/transaction.manager';
 import { Mock } from '../types';
 
-export const createTransactionManagerMock = (): Mock<TransactionManager> => ({
-  run: jest.fn().mockImplementation((work, options) => {
-    // By default, just execute the work function with a mock queryRunner
-    return work({
-      connect: jest.fn(),
-      startTransaction: jest.fn(),
-      commitTransaction: jest.fn(),
-      rollbackTransaction: jest.fn(),
-      release: jest.fn(),
-      query: jest.fn(),
-    });
-  }),
+export const createTransactionManagerStub = (
+  queryRunner: jest.Mocked<QueryRunner>,
+): Mock<TransactionManager> => ({
+  run: jest.fn(
+    async (
+      work: (qr: QueryRunner) => Promise<unknown>,
+      options?: TransactionOptions,
+    ) => {
+      await queryRunner.startTransaction();
+
+      try {
+        const result = await work(queryRunner);
+        await queryRunner.commitTransaction();
+        return result;
+      } catch (error) {
+        await queryRunner.rollbackTransaction();
+
+        if (error instanceof HttpException) {
+          throw error;
+        }
+
+        if ((error as { errno?: number }).errno === 1062) {
+          throw new ConflictException('Already exists');
+        }
+
+        throw new InternalServerErrorException(options?.message);
+      } finally {
+        await queryRunner.release();
+      }
+    },
+  ),
 });

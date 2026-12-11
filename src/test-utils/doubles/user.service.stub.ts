@@ -1,7 +1,7 @@
 import { UserService } from '../../modules/user/user.service';
 import { Mock } from '../types';
 
-export const createUserServiceMock = (): Mock<UserService> => ({
+export const createUserServiceStub = (): Mock<UserService> => ({
   findByEmailAndProvider: jest.fn(),
   findByPublicId: jest.fn(),
   getAuthUserByPublicId: jest.fn(),
