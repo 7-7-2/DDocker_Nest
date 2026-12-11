@@ -1,161 +1,192 @@
-import { Test, TestingModule } from '@nestjs/testing';
-import { LikeService } from './like.service';
-import { LikeRepository } from './like.repository';
-import { RedisService } from '../../providers/redis/redis.service';
-import { PostRepository } from '../post/post.repository';
-import { EventEmitter2 } from '@nestjs/event-emitter';
-import { createRedisServiceMock } from '../../test-utils/mocks/redis.service.mock';
-import { createLikeRepositoryMock } from '../../test-utils/mocks/like.repository.mock';
-import { createPostRepositoryMock } from '../../test-utils/mocks/post.repository.mock';
 import {
   ConflictException,
-  HttpException,
-  InternalServerErrorException,
   NotFoundException,
 } from '@nestjs/common';
-import { Mock } from '../../test-utils/types';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { QueryRunner } from 'typeorm';
+import {
+  PostLikedEvent,
+  PostUnlikedEvent,
+} from '../../common/events/interaction.events';
+import { REDIS_KEYS } from '../../common/constants/redis-keys';
 import { TransactionManager } from '../../common/database/transaction.manager';
-import { createTransactionManagerMock } from '../../test-utils/mocks/transaction.manager.mock';
+import { RedisService } from '../../providers/redis/redis.service';
+import { createLikeRepositoryStub } from '../../test-utils/doubles/like.repository.stub';
+import { createQueryRunnerStub } from '../../test-utils/doubles/mysql.service.stub';
+import { createPostRepositoryStub } from '../../test-utils/doubles/post.repository.stub';
+import { createRedisServiceStub } from '../../test-utils/doubles/redis.service.stub';
+import { createTransactionManagerStub } from '../../test-utils/doubles/transaction.manager.stub';
+import { createPostDetailRowFixture } from '../../test-utils/fixtures/post.fixture';
+import { Mock } from '../../test-utils/types';
+import { PostRepository } from '../post/post.repository';
+import { LikeRepository } from './like.repository';
+import { LikeService } from './like.service';
+
+type LikeServiceDoubles = {
+  likeRepository: Mock<LikeRepository>;
+  redisService: Mock<RedisService>;
+  postRepository: Mock<PostRepository>;
+  eventEmitter: Mock<EventEmitter2>;
+  txManager: Mock<TransactionManager>;
+  queryRunner: jest.Mocked<QueryRunner>;
+};
+
+const createLikeService = (
+  overrides: Partial<LikeServiceDoubles> = {},
+): LikeServiceDoubles & { service: LikeService } => {
+  const queryRunner = overrides.queryRunner ?? createQueryRunnerStub();
+  const likeRepository = overrides.likeRepository ?? createLikeRepositoryStub();
+  const redisService = overrides.redisService ?? createRedisServiceStub();
+  const postRepository = overrides.postRepository ?? createPostRepositoryStub();
+  const eventEmitter = overrides.eventEmitter ?? { emit: jest.fn() };
+  const txManager =
+    overrides.txManager ?? createTransactionManagerStub(queryRunner);
+
+  const service = new LikeService(
+    likeRepository as unknown as LikeRepository,
+    redisService as unknown as RedisService,
+    postRepository as unknown as PostRepository,
+    eventEmitter as unknown as EventEmitter2,
+    txManager as unknown as TransactionManager,
+  );
+
+  return {
+    service,
+    likeRepository,
+    redisService,
+    postRepository,
+    eventEmitter,
+    txManager,
+    queryRunner,
+  };
+};
 
 describe('LikeService', () => {
-  let service: LikeService;
-  let likeRepository: Mock<LikeRepository>;
-  let redisService: Mock<RedisService>;
-  let postRepository: Mock<PostRepository>;
-  let eventEmitter: Mock<EventEmitter2>;
-  let queryRunner: jest.Mocked<QueryRunner>;
-  let txManager: Mock<TransactionManager>;
-
-  beforeEach(async () => {
-    const repoMock = createLikeRepositoryMock();
-    queryRunner = repoMock.getQueryRunner!() as jest.Mocked<QueryRunner>;
-    txManager = createTransactionManagerMock();
-
-    // Mock txManager.run to use our queryRunner and simulate lifecycle
-    txManager.run!.mockImplementation(async (work, options) => {
-      await queryRunner.startTransaction();
-      try {
-        const result = await work(queryRunner);
-        await queryRunner.commitTransaction();
-        return result;
-      } catch (error) {
-        await queryRunner.rollbackTransaction();
-        if (error instanceof HttpException) {
-          throw error;
-        }
-        throw new InternalServerErrorException(options?.message);
-      } finally {
-        await queryRunner.release();
-      }
-    });
-
-    const module: TestingModule = await Test.createTestingModule({
-      providers: [
-        LikeService,
-        {
-          provide: LikeRepository,
-          useValue: repoMock,
-        },
-        { provide: RedisService, useValue: createRedisServiceMock() },
-        {
-          provide: PostRepository,
-          useValue: createPostRepositoryMock(),
-        },
-        {
-          provide: TransactionManager,
-          useValue: txManager,
-        },
-        {
-          provide: EventEmitter2,
-          useValue: {
-            emit: jest.fn(),
-          },
-        },
-      ],
-    }).compile();
-
-    service = module.get<LikeService>(LikeService);
-    likeRepository = module.get(LikeRepository);
-    redisService = module.get(RedisService);
-    postRepository = module.get(PostRepository);
-    eventEmitter = module.get(EventEmitter2);
-
-    likeRepository.getQueryRunner!.mockReturnValue(queryRunner);
-  });
-
-  it('should be defined', () => {
-    expect(service).toBeDefined();
-  });
-
   describe('likePost', () => {
-    it('should throw ConflictException if already liked', async () => {
-      jest.spyOn(service, 'isLiked').mockResolvedValue(true);
+    it('rejects a duplicate like and writes nothing', async () => {
+      const doubles = createLikeService();
+      doubles.likeRepository.findLike!.mockResolvedValue({} as never);
+
       await expect(
-        service.likePost('user-1', 'nick', 'post-1'),
+        doubles.service.likePost('user-1', 'nick', 'post-1'),
       ).rejects.toThrow(ConflictException);
+
+      expect(doubles.likeRepository.insertLike).not.toHaveBeenCalled();
     });
 
-    it('should throw NotFoundException if post not found', async () => {
-      jest.spyOn(service, 'isLiked').mockResolvedValue(false);
-      postRepository.findPostDetail!.mockResolvedValue(null as any);
+    it('rejects the like when the post does not exist', async () => {
+      const doubles = createLikeService();
+      doubles.postRepository.findPostDetail!.mockResolvedValue(null);
+
       await expect(
-        service.likePost('user-1', 'nick', 'post-1'),
+        doubles.service.likePost('user-1', 'nick-1', 'post-1'),
       ).rejects.toThrow(NotFoundException);
+
+      expect(doubles.likeRepository.insertLike).not.toHaveBeenCalled();
     });
 
-    it('should like post and commit transaction', async () => {
-      jest.spyOn(service, 'isLiked').mockResolvedValue(false);
-      postRepository.findPostDetail!.mockResolvedValue({
-        user_id: 'post-owner',
-      } as any);
+    it('writes the like and increments the post counter in one transaction', async () => {
+      const doubles = createLikeService();
+      doubles.postRepository.findPostDetail!.mockResolvedValue(
+        createPostDetailRowFixture({ user_id: 'post-owner' }),
+      );
 
-      await service.likePost('user-1', 'nick-1', 'post-1');
+      await doubles.service.likePost('user-1', 'nick-1', 'post-1');
 
-      expect(queryRunner.startTransaction).toHaveBeenCalled();
-      expect(likeRepository.insertLike).toHaveBeenCalledWith(
+      expect(doubles.likeRepository.insertLike).toHaveBeenCalledWith(
         'user-1',
         'post-1',
-        queryRunner,
+        doubles.queryRunner,
       );
-      expect(likeRepository.updateLikeCount).toHaveBeenCalledWith(
+      expect(doubles.likeRepository.updateLikeCount).toHaveBeenCalledWith(
         'post-1',
         1,
-        queryRunner,
+        doubles.queryRunner,
       );
-      expect(queryRunner.commitTransaction).toHaveBeenCalled();
-      expect(redisService.sadd).toHaveBeenCalled();
-      expect(eventEmitter.emit).toHaveBeenCalledWith(
+      expect(doubles.queryRunner.commitTransaction).toHaveBeenCalled();
+    });
+
+    it('caches the liker in the post like set after committing', async () => {
+      const doubles = createLikeService();
+      doubles.postRepository.findPostDetail!.mockResolvedValue(
+        createPostDetailRowFixture({ user_id: 'post-owner' }),
+      );
+
+      await doubles.service.likePost('user-1', 'nick-1', 'post-1');
+
+      expect(doubles.redisService.sadd).toHaveBeenCalledWith(
+        REDIS_KEYS.POST.LIKES('post-1'),
+        'user-1',
+      );
+    });
+
+    it('announces the like to the post owner', async () => {
+      const doubles = createLikeService();
+      doubles.postRepository.findPostDetail!.mockResolvedValue(
+        createPostDetailRowFixture({ user_id: 'post-owner' }),
+      );
+
+      await doubles.service.likePost('user-1', 'nick-1', 'post-1');
+
+      expect(doubles.eventEmitter.emit).toHaveBeenCalledWith(
         'post.liked',
-        expect.anything(),
+        new PostLikedEvent('user-1', 'nick-1', 'post-1', 'post-owner'),
       );
     });
   });
 
   describe('unlikePost', () => {
-    it('should throw NotFoundException if not liked', async () => {
-      jest.spyOn(service, 'isLiked').mockResolvedValue(false);
-      await expect(service.unlikePost('user-1', 'post-1')).rejects.toThrow(
-        NotFoundException,
+    it('rejects the unlike when no like exists', async () => {
+      const doubles = createLikeService();
+      doubles.likeRepository.findLike!.mockResolvedValue(null);
+
+      await expect(
+        doubles.service.unlikePost('user-1', 'post-1'),
+      ).rejects.toThrow(NotFoundException);
+
+      expect(doubles.likeRepository.deleteLike).not.toHaveBeenCalled();
+    });
+
+    it('deletes the like and decrements the post counter in one transaction', async () => {
+      const doubles = createLikeService();
+      doubles.likeRepository.findLike!.mockResolvedValue({} as never);
+
+      await doubles.service.unlikePost('user-1', 'post-1');
+
+      expect(doubles.likeRepository.deleteLike).toHaveBeenCalledWith(
+        'user-1',
+        'post-1',
+        doubles.queryRunner,
+      );
+      expect(doubles.likeRepository.updateLikeCount).toHaveBeenCalledWith(
+        'post-1',
+        -1,
+        doubles.queryRunner,
+      );
+      expect(doubles.queryRunner.commitTransaction).toHaveBeenCalled();
+    });
+
+    it('drops the liker from the cached like set', async () => {
+      const doubles = createLikeService();
+      doubles.likeRepository.findLike!.mockResolvedValue({} as never);
+
+      await doubles.service.unlikePost('user-1', 'post-1');
+
+      expect(doubles.redisService.srem).toHaveBeenCalledWith(
+        REDIS_KEYS.POST.LIKES('post-1'),
+        'user-1',
       );
     });
 
-    it('should unlike post and commit transaction', async () => {
-      jest.spyOn(service, 'isLiked').mockResolvedValue(true);
+    it('announces the unlike', async () => {
+      const doubles = createLikeService();
+      doubles.likeRepository.findLike!.mockResolvedValue({} as never);
 
-      await service.unlikePost('user-1', 'post-1');
+      await doubles.service.unlikePost('user-1', 'post-1');
 
-      expect(likeRepository.deleteLike).toHaveBeenCalled();
-      expect(likeRepository.updateLikeCount).toHaveBeenCalledWith(
-        'post-1',
-        -1,
-        queryRunner,
-      );
-      expect(queryRunner.commitTransaction).toHaveBeenCalled();
-      expect(redisService.srem).toHaveBeenCalled();
-      expect(eventEmitter.emit).toHaveBeenCalledWith(
+      expect(doubles.eventEmitter.emit).toHaveBeenCalledWith(
         'post.unliked',
-        expect.anything(),
+        new PostUnlikedEvent('user-1', 'post-1'),
       );
     });
   });

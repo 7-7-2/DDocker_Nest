@@ -1,3 +1,9 @@
+import dayjs from 'dayjs';
+import isoWeek from 'dayjs/plugin/isoWeek';
+
+// intake-trend.builder uses startOf/endOf('isoWeek'); extend it once for every suite.
+dayjs.extend(isoWeek);
+
 jest.mock('nanoid', () => ({
   nanoid: jest.fn(() => 'test-nanoid'),
 }));

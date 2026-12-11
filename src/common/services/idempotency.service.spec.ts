@@ -1,112 +1,103 @@
-import { Test, TestingModule } from '@nestjs/testing';
-import { IdempotencyService, IdempotencyRecord } from './idempotency.service';
 import { RedisService } from '../../providers/redis/redis.service';
-import { createRedisServiceMock } from '../../test-utils/mocks/redis.service.mock';
-import { REDIS_KEYS } from '../constants/redis-keys';
+import { createRedisServiceStub } from '../../test-utils/doubles/redis.service.stub';
 import { Mock } from '../../test-utils/types';
+import { REDIS_KEYS } from '../constants/redis-keys';
+import { IdempotencyRecord, IdempotencyService } from './idempotency.service';
+
+const userId = 'user-test-uuid-1';
+const key = 'key-nano-id-123';
+const redisKey = REDIS_KEYS.IDEMPOTENCY(userId, key);
+
+const createIdempotencyService = (
+  overrides: Partial<Mock<RedisService>> = {},
+): { service: IdempotencyService; redisService: Mock<RedisService> } => {
+  const redisService: Mock<RedisService> = {
+    ...createRedisServiceStub(),
+    ...overrides,
+  };
+
+  return {
+    service: new IdempotencyService(
+      redisService as unknown as RedisService,
+    ),
+    redisService,
+  };
+};
+
+const storedRecord = (overrides: Partial<IdempotencyRecord> = {}) =>
+  ({ createdAt: Date.now(), ...overrides }) as IdempotencyRecord;
 
 describe('IdempotencyService', () => {
-  let service: IdempotencyService;
-  let redisService: Mock<RedisService>;
-
-  const userId = 'user-test-uuid-1';
-  const idempotencyKey = 'key-nano-id-123';
-  const expectedRedisKey = REDIS_KEYS.IDEMPOTENCY(userId, idempotencyKey);
-
-  beforeEach(async () => {
-    const redisMock = createRedisServiceMock();
-
-    const module: TestingModule = await Test.createTestingModule({
-      providers: [
-        IdempotencyService,
-        {
-          provide: RedisService,
-          useValue: redisMock,
-        },
-      ],
-    }).compile();
-
-    service = module.get<IdempotencyService>(IdempotencyService);
-    redisService = module.get(RedisService);
-  });
-
-  it('should be defined', () => {
-    expect(service).toBeDefined();
-  });
-
   describe('lockOrGet', () => {
-    it('should return ACQUIRED when redis key does not exist (setNx succeeds)', async () => {
-      redisService.setNx!.mockResolvedValue(true);
+    it('acquires the lock and writes a pending record when the key is free', async () => {
+      const { service, redisService } = createIdempotencyService({
+        setNx: jest.fn().mockResolvedValue(true),
+      });
 
-      const result = await service.lockOrGet(userId, idempotencyKey, 60);
+      const result = await service.lockOrGet(userId, key, 60);
 
       expect(result).toEqual({ state: 'ACQUIRED' });
       expect(redisService.setNx).toHaveBeenCalledWith(
-        expectedRedisKey,
-        expect.objectContaining({
-          status: 'PENDING',
-        }),
+        redisKey,
+        expect.objectContaining({ status: 'PENDING' }),
         60,
       );
       expect(redisService.get).not.toHaveBeenCalled();
     });
 
-    it('should return PENDING when key exists with status PENDING', async () => {
-      redisService.setNx!.mockResolvedValue(false);
-      const pendingRecord: IdempotencyRecord = {
-        status: 'PENDING',
-        createdAt: Date.now(),
-      };
-      redisService.get!.mockResolvedValue(pendingRecord);
+    it('reports pending while another request still holds the key', async () => {
+      const { service, redisService } = createIdempotencyService({
+        setNx: jest.fn().mockResolvedValue(false),
+        get: jest.fn().mockResolvedValue(storedRecord({ status: 'PENDING' })),
+      });
 
-      const result = await service.lockOrGet(userId, idempotencyKey);
+      const result = await service.lockOrGet(userId, key);
 
       expect(result).toEqual({ state: 'PENDING' });
-      expect(redisService.get).toHaveBeenCalledWith(expectedRedisKey);
+      expect(redisService.get).toHaveBeenCalledWith(redisKey);
     });
 
-    it('should return COMPLETED with cached response when key exists with status COMPLETED', async () => {
-      redisService.setNx!.mockResolvedValue(false);
-      const cachedResponse = { success: true, intakeId: 99 };
-      const completedRecord: IdempotencyRecord = {
-        status: 'COMPLETED',
-        response: cachedResponse,
-        createdAt: Date.now(),
-      };
-      redisService.get!.mockResolvedValue(completedRecord);
+    it('returns the cached response when the key was already completed', async () => {
+      const { service, redisService } = createIdempotencyService({
+        setNx: jest.fn().mockResolvedValue(false),
+        get: jest.fn().mockResolvedValue(
+          storedRecord({
+            status: 'COMPLETED',
+            response: { success: true, intakeId: 99 },
+          }),
+        ),
+      });
 
-      const result = await service.lockOrGet(userId, idempotencyKey);
+      const result = await service.lockOrGet(userId, key);
 
       expect(result).toEqual({
         state: 'COMPLETED',
-        response: cachedResponse,
+        response: { success: true, intakeId: 99 },
       });
-      expect(redisService.get).toHaveBeenCalledWith(expectedRedisKey);
+      expect(redisService.get).toHaveBeenCalledWith(redisKey);
     });
 
-    it('should return PENDING if key exists but get returns null (race/expiration)', async () => {
-      redisService.setNx!.mockResolvedValue(false);
-      redisService.get!.mockResolvedValue(null);
+    it('falls back to pending when the held key expired before it could be read', async () => {
+      const { service } = createIdempotencyService({
+        setNx: jest.fn().mockResolvedValue(false),
+        get: jest.fn().mockResolvedValue(null),
+      });
 
-      const result = await service.lockOrGet(userId, idempotencyKey);
+      const result = await service.lockOrGet(userId, key);
 
       expect(result).toEqual({ state: 'PENDING' });
     });
   });
 
   describe('saveResponse', () => {
-    it('should save COMPLETED record with response data and 24h TTL in redis', async () => {
+    it('stores the response as completed with the given ttl', async () => {
+      const { service, redisService } = createIdempotencyService();
       const responsePayload = { success: true, postId: 'post-xyz' };
 
-      await service.saveResponse(
-        userId,
-        idempotencyKey,
-        responsePayload,
-        86400,
-      );
+      await service.saveResponse(userId, key, responsePayload, 86400);
 
       expect(redisService.set).toHaveBeenCalledWith(
-        expectedRedisKey,
+        redisKey,
         expect.objectContaining({
           status: 'COMPLETED',
           response: responsePayload,
@@ -117,10 +108,12 @@ describe('IdempotencyService', () => {
   });
 
   describe('rollback', () => {
-    it('should delete the idempotency key from redis', async () => {
-      await service.rollback(userId, idempotencyKey);
+    it('releases the key', async () => {
+      const { service, redisService } = createIdempotencyService();
 
-      expect(redisService.del).toHaveBeenCalledWith(expectedRedisKey);
+      await service.rollback(userId, key);
+
+      expect(redisService.del).toHaveBeenCalledWith(redisKey);
     });
   });
 });

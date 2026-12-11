@@ -1,32 +1,40 @@
-import { ConflictException, CallHandler } from '@nestjs/common';
-import { IdempotencyStateResolver } from './idempotency-state.resolver';
+import { CallHandler, ConflictException } from '@nestjs/common';
+import { lastValueFrom, Observable, of, throwError } from 'rxjs';
 import { IdempotencyService } from '../../services/idempotency.service';
-import { IdempotencyContext } from './context/idempotency.context';
 import { Mock } from '../../../test-utils/types';
-import { of, throwError, lastValueFrom } from 'rxjs';
+import { IdempotencyContext } from './context/idempotency.context';
+import { IdempotencyStateResolver } from './idempotency-state.resolver';
+
+const context: IdempotencyContext = { userId: 'user-1', key: 'key-1' };
+
+const createResolver = (
+  overrides: Partial<Mock<IdempotencyService>> = {},
+): {
+  resolver: IdempotencyStateResolver;
+  service: Mock<IdempotencyService>;
+} => {
+  const service: Mock<IdempotencyService> = {
+    saveResponse: jest.fn(),
+    rollback: jest.fn(),
+    ...overrides,
+  };
+
+  return {
+    resolver: new IdempotencyStateResolver(
+      service as unknown as IdempotencyService,
+    ),
+    service,
+  };
+};
+
+const createHandler = <T>(result$: Observable<T>): CallHandler<T> => ({
+  handle: jest.fn(() => result$),
+});
 
 describe('IdempotencyStateResolver', () => {
-  let resolver: IdempotencyStateResolver;
-  let service: Mock<IdempotencyService>;
-
-  const context: IdempotencyContext = { userId: 'user-1', key: 'key-1' };
-
-  beforeEach(() => {
-    service = {
-      saveResponse: jest.fn(),
-      rollback: jest.fn(),
-    };
-    resolver = new IdempotencyStateResolver(
-      service as unknown as IdempotencyService,
-    );
-  });
-
-  it('should be defined', () => {
-    expect(resolver).toBeDefined();
-  });
-
-  it('should throw ConflictException (409) when state is PENDING', () => {
-    const handler: CallHandler<unknown> = { handle: jest.fn() };
+  it('rejects with Conflict while another request holds the lock', () => {
+    const { resolver } = createResolver();
+    const handler = createHandler(of({ success: true }));
 
     expect(() =>
       resolver.resolve({ state: 'PENDING' }, context, handler),
@@ -34,8 +42,9 @@ describe('IdempotencyStateResolver', () => {
     expect(handler.handle).not.toHaveBeenCalled();
   });
 
-  it('should return cached response observable when state is COMPLETED', async () => {
-    const handler: CallHandler<unknown> = { handle: jest.fn() };
+  it('replays the stored response without running the handler', async () => {
+    const { resolver } = createResolver();
+    const handler = createHandler(of({ success: true }));
     const cachedResponse = { success: true, intakeId: 88 };
 
     const result$ = resolver.resolve(
@@ -43,41 +52,35 @@ describe('IdempotencyStateResolver', () => {
       context,
       handler,
     );
-    const result = await lastValueFrom(result$);
 
-    expect(result).toEqual(cachedResponse);
+    await expect(lastValueFrom(result$)).resolves.toEqual(cachedResponse);
     expect(handler.handle).not.toHaveBeenCalled();
   });
 
-  it('should execute next.handle() and commit response when state is ACQUIRED', async () => {
+  it('runs the handler and stores its response when the lock is acquired', async () => {
+    const { resolver, service } = createResolver();
     const handlerResult = { success: true, intakeId: 10 };
-    const handler: CallHandler<typeof handlerResult> = {
-      handle: jest.fn(() => of(handlerResult)),
-    };
+    const handler = createHandler(of(handlerResult));
 
     const result$ = resolver.resolve({ state: 'ACQUIRED' }, context, handler);
-    const result = await lastValueFrom(result$);
 
-    expect(handler.handle).toHaveBeenCalled();
+    await expect(lastValueFrom(result$)).resolves.toEqual(handlerResult);
     expect(service.saveResponse).toHaveBeenCalledWith(
       'user-1',
       'key-1',
       handlerResult,
     );
-    expect(result).toEqual(handlerResult);
     expect(service.rollback).not.toHaveBeenCalled();
   });
 
-  it('should rollback key and re-throw error when handler fails during ACQUIRED', async () => {
-    const error = new Error('DB Error');
-    const handler: CallHandler<never> = {
-      handle: jest.fn(() => throwError(() => error)),
-    };
+  it('rolls the lock back and rethrows when the handler fails', async () => {
+    const { resolver, service } = createResolver();
     service.rollback!.mockResolvedValue(undefined);
+    const handler = createHandler(throwError(() => new Error('DB Error')));
 
     const result$ = resolver.resolve({ state: 'ACQUIRED' }, context, handler);
-    await expect(lastValueFrom(result$)).rejects.toThrow('DB Error');
 
+    await expect(lastValueFrom(result$)).rejects.toThrow('DB Error');
     expect(service.rollback).toHaveBeenCalledWith('user-1', 'key-1');
     expect(service.saveResponse).not.toHaveBeenCalled();
   });
