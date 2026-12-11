@@ -51,7 +51,7 @@ export class RedisPubSubService implements OnModuleInit, OnModuleDestroy {
       await this.redisClient.quit();
     }
   }
-
+  //error retry? + logging
   fromChannel(channel: string): Observable<any> {
     if (!this.subscribedChannels.has(channel)) {
       this.redisClient

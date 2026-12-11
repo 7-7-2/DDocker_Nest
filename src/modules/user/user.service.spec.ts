@@ -1,207 +1,240 @@
-import { Test, TestingModule } from '@nestjs/testing';
-import { UserService } from './user.service';
-import { UserRepository } from './user.repository';
+import {
+  BadRequestException,
+  InternalServerErrorException,
+  NotFoundException,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { QueryRunner } from 'typeorm';
+import { AuthService } from '../../auth/auth.service';
+import { TransactionManager } from '../../common/database/transaction.manager';
+import { REDIS_KEYS } from '../../common/constants/redis-keys';
 import { RedisService } from '../../providers/redis/redis.service';
 import { BrandService } from '../brand/brand.service';
-import { AuthService } from '../../auth/auth.service';
-import { createRedisServiceMock } from '../../test-utils/mocks/redis.service.mock';
-import { createUserRepositoryMock } from '../../test-utils/mocks/user.repository.mock';
+import { createBrandServiceStub } from '../../test-utils/doubles/brand.service.stub';
+import { createQueryRunnerStub } from '../../test-utils/doubles/mysql.service.stub';
+import { createRedisServiceStub } from '../../test-utils/doubles/redis.service.stub';
+import { createTransactionManagerStub } from '../../test-utils/doubles/transaction.manager.stub';
+import { createUserRepositoryStub } from '../../test-utils/doubles/user.repository.stub';
 import { createUserRowFixture } from '../../test-utils/fixtures/user.fixture';
-import { TransactionManager } from '../../common/database/transaction.manager';
-import { createTransactionManagerMock } from '../../test-utils/mocks/transaction.manager.mock';
-import {
-  UnauthorizedException,
-  BadRequestException,
-  NotFoundException,
-  InternalServerErrorException,
-  HttpException,
-} from '@nestjs/common';
-import { CreateUserDto } from './dto/create-user.dto';
 import { Mock } from '../../test-utils/types';
-import { QueryRunner } from 'typeorm';
+import { CreateUserDto } from './dto/create-user.dto';
+import { UserRepository } from './user.repository';
+import { UserService } from './user.service';
+
+type UserServiceDoubles = {
+  userRepository: Mock<UserRepository>;
+  redisService: Mock<RedisService>;
+  brandService: Mock<BrandService>;
+  authService: Mock<AuthService>;
+  txManager: Mock<TransactionManager>;
+  queryRunner: jest.Mocked<QueryRunner>;
+};
+
+const createUserService = (
+  overrides: Partial<UserServiceDoubles> = {},
+): UserServiceDoubles & { service: UserService } => {
+  const queryRunner = overrides.queryRunner ?? createQueryRunnerStub();
+  const userRepository = overrides.userRepository ?? createUserRepositoryStub();
+  const redisService = overrides.redisService ?? createRedisServiceStub();
+  const brandService = overrides.brandService ?? createBrandServiceStub();
+  const authService = overrides.authService ?? { login: jest.fn() };
+  const txManager =
+    overrides.txManager ?? createTransactionManagerStub(queryRunner);
+
+  const service = new UserService(
+    userRepository as unknown as UserRepository,
+    redisService as unknown as RedisService,
+    brandService as unknown as BrandService,
+    authService as unknown as AuthService,
+    txManager as unknown as TransactionManager,
+  );
+
+  return {
+    service,
+    userRepository,
+    redisService,
+    brandService,
+    authService,
+    txManager,
+    queryRunner,
+  };
+};
+
+const dto: CreateUserDto = {
+  socialToken: 'handover-123',
+  userId: 'new-user-id',
+  nickname: 'NewUser',
+  brand: 'Starbucks',
+  profileUrl: 'http://img.com',
+  aboutMe: 'Hello',
+};
+
+const oauthUser = { email: 'test@test.com', provider: 'google' };
+
+const setUpSuccessfulInit = (
+  doubles: UserServiceDoubles & { service: UserService },
+) => {
+  doubles.redisService.get!.mockResolvedValue(oauthUser);
+  doubles.brandService.resolveBrandId!.mockResolvedValue(10);
+  doubles.userRepository.findByPublicId!.mockResolvedValue(
+    createUserRowFixture(),
+  );
+  doubles.authService.login!.mockResolvedValue({
+    accessToken: 'at',
+    refreshToken: 'rt',
+  });
+};
 
 describe('UserService', () => {
-  let service: UserService;
-  let userRepository: Mock<UserRepository>;
-  let redisService: Mock<RedisService>;
-  let brandService: Mock<BrandService>;
-  let authService: Mock<AuthService>;
-  let queryRunner: jest.Mocked<QueryRunner>;
-  let txManager: Mock<TransactionManager>;
-
-  const mockUser = createUserRowFixture();
-
-  beforeEach(async () => {
-    const repoMock = createUserRepositoryMock();
-    queryRunner = repoMock.getQueryRunner!() as jest.Mocked<QueryRunner>;
-    txManager = createTransactionManagerMock();
-
-    txManager.run!.mockImplementation(async (work, options) => {
-      await queryRunner.startTransaction();
-      try {
-        const result = await work(queryRunner);
-        await queryRunner.commitTransaction();
-        return result;
-      } catch (error) {
-        await queryRunner.rollbackTransaction();
-        if (error instanceof HttpException) {
-          throw error;
-        }
-        throw new InternalServerErrorException(options?.message);
-      } finally {
-        await queryRunner.release();
-      }
-    });
-
-    const module: TestingModule = await Test.createTestingModule({
-      providers: [
-        UserService,
-        {
-          provide: UserRepository,
-          useValue: repoMock,
-        },
-        {
-          provide: TransactionManager,
-          useValue: txManager,
-        },
-        { provide: RedisService, useValue: createRedisServiceMock() },
-        {
-          provide: BrandService,
-          useValue: {
-            resolveBrandId: jest.fn(),
-            resolveBrandName: jest.fn(),
-          },
-        },
-        {
-          provide: AuthService,
-          useValue: {
-            login: jest.fn(),
-          },
-        },
-      ],
-    }).compile();
-
-    service = module.get<UserService>(UserService);
-    userRepository = module.get(UserRepository);
-    redisService = module.get(RedisService);
-    brandService = module.get(BrandService);
-    authService = module.get(AuthService);
-
-    userRepository.getQueryRunner!.mockReturnValue(queryRunner);
-  });
-
-  it('should be defined', () => {
-    expect(service).toBeDefined();
-  });
-
   describe('setUserInit', () => {
-    const dto: CreateUserDto = {
-      socialToken: 'handover-123',
-      userId: 'new-user-id',
-      nickname: 'NewUser',
-      brand: 'Starbucks',
-      profileUrl: 'http://img.com',
-      aboutMe: 'Hello',
-    };
+    it('rejects the handover and writes nothing when the social token has expired', async () => {
+      const doubles = createUserService();
+      doubles.redisService.get!.mockResolvedValue(null);
 
-    it('should throw UnauthorizedException if handover token is invalid', async () => {
-      redisService.get!.mockResolvedValue(null);
-      await expect(service.setUserInit(dto)).rejects.toThrow(
+      await expect(doubles.service.setUserInit(dto)).rejects.toThrow(
         UnauthorizedException,
       );
+
+      expect(doubles.userRepository.insertUser).not.toHaveBeenCalled();
     });
 
-    it('should throw BadRequestException if brand name is invalid', async () => {
-      redisService.get!.mockResolvedValue({
-        email: 'test@test.com',
-        provider: 'google',
-      });
-      brandService.resolveBrandId!.mockResolvedValue(null);
-      await expect(service.setUserInit(dto)).rejects.toThrow(
+    it('rejects the profile when the favourite brand is unknown', async () => {
+      const doubles = createUserService();
+      doubles.redisService.get!.mockResolvedValue(oauthUser);
+      doubles.brandService.resolveBrandId!.mockResolvedValue(null);
+
+      await expect(doubles.service.setUserInit(dto)).rejects.toThrow(
         BadRequestException,
       );
+
+      expect(doubles.userRepository.insertUser).not.toHaveBeenCalled();
     });
 
-    it('should initialize user successfully and commit transaction', async () => {
-      const oauthUser = { email: 'test@test.com', provider: 'google' };
-      redisService.get!.mockResolvedValue(oauthUser);
-      brandService.resolveBrandId!.mockResolvedValue(10);
-      userRepository.findByPublicId!.mockResolvedValue(mockUser);
-      authService.login!.mockResolvedValue({
-        accessToken: 'at',
+    it('inserts the profile with the handover email, provider and favourite brand', async () => {
+      const doubles = createUserService();
+      setUpSuccessfulInit(doubles);
+
+      await doubles.service.setUserInit(dto);
+
+      expect(doubles.userRepository.insertUser).toHaveBeenCalledWith(
+        {
+          public_id: 'new-user-id',
+          useremail: 'test@test.com',
+          nickname: 'NewUser',
+          fav_brand_id: 10,
+          profile_url: 'http://img.com',
+          bio: 'Hello',
+          social: 'google',
+          visibility: 1,
+        },
+        doubles.queryRunner,
+      );
+    });
+
+    it('creates the initial stats row and commits the transaction', async () => {
+      const doubles = createUserService();
+      setUpSuccessfulInit(doubles);
+
+      await doubles.service.setUserInit(dto);
+
+      expect(doubles.userRepository.insertInitStats).toHaveBeenCalledWith(
+        'new-user-id',
+        doubles.queryRunner,
+      );
+      expect(doubles.queryRunner.commitTransaction).toHaveBeenCalled();
+    });
+
+    it('burns the handover token once the profile is committed', async () => {
+      const doubles = createUserService();
+      setUpSuccessfulInit(doubles);
+
+      await doubles.service.setUserInit(dto);
+
+      expect(doubles.redisService.del).toHaveBeenCalledWith(
+        'auth_handover:handover-123',
+      );
+    });
+
+    it('returns the issued tokens with a bearer prefix on the access token', async () => {
+      const doubles = createUserService();
+      setUpSuccessfulInit(doubles);
+
+      const result = await doubles.service.setUserInit(dto);
+
+      expect(result).toEqual({
+        accessToken: 'Bearer at',
         refreshToken: 'rt',
       });
-
-      const result = await service.setUserInit(dto);
-
-      expect(queryRunner.startTransaction).toHaveBeenCalled();
-      expect(userRepository.insertUser).toHaveBeenCalledWith(
-        expect.objectContaining({
-          public_id: dto.userId,
-          useremail: oauthUser.email,
-          nickname: dto.nickname,
-          fav_brand_id: 10,
-        }),
-        queryRunner,
-      );
-      expect(queryRunner.commitTransaction).toHaveBeenCalled();
-      expect(redisService.del).toHaveBeenCalledWith(
-        `auth_handover:${dto.socialToken}`,
-      );
-      expect(result.accessToken).toBe('Bearer at');
     });
 
-    it('should rollback transaction on error', async () => {
-      redisService.get!.mockResolvedValue({
-        email: 'test@test.com',
-        provider: 'google',
-      });
-      brandService.resolveBrandId!.mockResolvedValue(10);
-      userRepository.insertUser!.mockRejectedValue(new Error('DB Error'));
+    it('rolls back, releases the connection and reports a server error when the insert fails', async () => {
+      const doubles = createUserService();
+      setUpSuccessfulInit(doubles);
+      doubles.userRepository.insertUser!.mockRejectedValue(new Error('DB Error'));
 
-      await expect(service.setUserInit(dto)).rejects.toThrow(
+      await expect(doubles.service.setUserInit(dto)).rejects.toThrow(
         InternalServerErrorException,
       );
-      expect(queryRunner.rollbackTransaction).toHaveBeenCalled();
-      expect(queryRunner.release).toHaveBeenCalled();
+
+      expect(doubles.queryRunner.rollbackTransaction).toHaveBeenCalled();
+      expect(doubles.queryRunner.release).toHaveBeenCalled();
     });
   });
 
   describe('getUserInfo', () => {
-    it('should return user info from repository and cache it', async () => {
-      const userWithStats = { ...mockUser, sum: 500 };
-      userRepository.findUserWithStats!.mockResolvedValue(userWithStats);
-      brandService.resolveBrandName!.mockResolvedValue('Starbucks');
+    it('merges the row, its caffeine sum and the brand name into the response', async () => {
+      const doubles = createUserService();
+      doubles.userRepository.findUserWithStats!.mockResolvedValue({
+        ...createUserRowFixture(),
+        sum: 500,
+      });
+      doubles.brandService.resolveBrandName!.mockResolvedValue('Starbucks');
 
-      const result = await service.getUserInfo('user-id');
+      const result = await doubles.service.getUserInfo('user-id');
 
-      expect(result.nickname).toBe(mockUser.nickname);
+      expect(result.nickname).toBe('TestUser');
       expect(result.sum).toBe(500);
       expect(result.brand).toBe('Starbucks');
     });
 
-    it('should throw NotFoundException if user not found', async () => {
-      userRepository.findUserWithStats!.mockResolvedValue(null);
-      await expect(service.getUserInfo('ghost')).rejects.toThrow(
+    it('reports a missing user instead of returning an empty response', async () => {
+      const doubles = createUserService();
+      doubles.userRepository.findUserWithStats!.mockResolvedValue(null);
+
+      await expect(doubles.service.getUserInfo('ghost')).rejects.toThrow(
         NotFoundException,
       );
     });
   });
 
   describe('patchUserProfile', () => {
-    it('should resolve brand id and update profile', async () => {
-      brandService.resolveBrandId!.mockResolvedValue(20);
+    it('patches the profile with the resolved brand id', async () => {
+      const doubles = createUserService();
+      doubles.brandService.resolveBrandId!.mockResolvedValue(20);
 
-      await service.patchUserProfile('user-id', {
+      await doubles.service.patchUserProfile('user-id', {
         nickname: 'Updated',
         brand: 'Mega',
       });
 
-      expect(userRepository.patchUserProfile).toHaveBeenCalledWith('user-id', {
+      expect(doubles.userRepository.patchUserProfile).toHaveBeenCalledWith(
+        'user-id',
+        { nickname: 'Updated', fav_brand_id: 20 },
+      );
+    });
+
+    it('evicts the cached profile after patching', async () => {
+      const doubles = createUserService();
+      doubles.brandService.resolveBrandId!.mockResolvedValue(20);
+
+      await doubles.service.patchUserProfile('user-id', {
         nickname: 'Updated',
-        fav_brand_id: 20,
+        brand: 'Mega',
       });
-      expect(redisService.del).toHaveBeenCalledWith('user:profile:user-id');
+
+      expect(doubles.redisService.del).toHaveBeenCalledWith(
+        REDIS_KEYS.USER.PROFILE('user-id'),
+      );
     });
   });
 });

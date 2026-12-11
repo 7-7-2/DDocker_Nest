@@ -1,58 +1,46 @@
 import { BadRequestException, UnauthorizedException } from '@nestjs/common';
 import { IdempotencyValidator } from './idempotency.validator';
 
+const validate = (request: {
+  headers: Record<string, string | undefined>;
+  user?: { public_id?: string };
+}) => new IdempotencyValidator().validate(request as never);
+
 describe('IdempotencyValidator', () => {
-  let validator: IdempotencyValidator;
-
-  beforeEach(() => {
-    validator = new IdempotencyValidator();
+  it('rejects a request without the Idempotency-Key header', () => {
+    expect(() => validate({ headers: {} })).toThrow(BadRequestException);
   });
 
-  it('should be defined', () => {
-    expect(validator).toBeDefined();
-  });
-
-  it('should throw BadRequestException when Idempotency-Key header is missing', () => {
-    expect(() => validator.validate({ headers: {} })).toThrow(
-      BadRequestException,
-    );
-  });
-
-  it('should throw BadRequestException when Idempotency-Key header is whitespace only', () => {
+  it('rejects a blank Idempotency-Key header', () => {
     expect(() =>
-      validator.validate({
+      validate({
         headers: { 'idempotency-key': '   ' },
         user: { public_id: 'user-1' },
       }),
     ).toThrow(BadRequestException);
   });
 
-  it('should throw UnauthorizedException when request.user is missing', () => {
+  it('rejects a request that carries no user', () => {
     expect(() =>
-      validator.validate({
-        headers: { 'idempotency-key': 'valid-key' },
-      }),
+      validate({ headers: { 'idempotency-key': 'valid-key' } }),
     ).toThrow(UnauthorizedException);
   });
 
-  it('should throw UnauthorizedException when request.user.public_id is empty', () => {
+  it('rejects a request whose user id is blank', () => {
     expect(() =>
-      validator.validate({
+      validate({
         headers: { 'idempotency-key': 'valid-key' },
         user: { public_id: '   ' },
       }),
     ).toThrow(UnauthorizedException);
   });
 
-  it('should return trimmed userId and key on valid input', () => {
-    const result = validator.validate({
+  it('returns the trimmed user id and key for a valid request', () => {
+    const result = validate({
       headers: { 'idempotency-key': '  test-key-123  ' },
       user: { public_id: '  user-xyz-999  ' },
     });
 
-    expect(result).toEqual({
-      userId: 'user-xyz-999',
-      key: 'test-key-123',
-    });
+    expect(result).toEqual({ userId: 'user-xyz-999', key: 'test-key-123' });
   });
 });

@@ -1,217 +1,270 @@
-import { Test, TestingModule } from '@nestjs/testing';
-import { CaffeineService } from './caffeine.service';
-import { CaffeineRepository } from './caffeine.repository';
-import { BrandService } from '../brand/brand.service';
-import { RedisService } from '../../providers/redis/redis.service';
-import { PostService } from '../post/post.service';
-import { createRedisServiceMock } from '../../test-utils/mocks/redis.service.mock';
-import { createCaffeineRepositoryMock } from '../../test-utils/mocks/caffeine.repository.mock';
-import { TransactionManager } from '../../common/database/transaction.manager';
-import { createTransactionManagerMock } from '../../test-utils/mocks/transaction.manager.mock';
-import { createCaffeineIntakeFixture } from '../../test-utils/fixtures/caffeine.fixture';
 import {
   BadRequestException,
-  HttpException,
-  InternalServerErrorException,
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { QueryRunner } from 'typeorm';
-import { CreateCaffeineDto } from './dto/create-caffeine.dto';
+import { TransactionManager } from '../../common/database/transaction.manager';
+import { REDIS_KEYS } from '../../common/constants/redis-keys';
+import { DateUtil } from '../../common/utils/date.util';
+import { RedisService } from '../../providers/redis/redis.service';
+import { BrandService } from '../brand/brand.service';
+import { PostService } from '../post/post.service';
+import { createBrandServiceStub } from '../../test-utils/doubles/brand.service.stub';
+import { createCaffeineRepositoryStub } from '../../test-utils/doubles/caffeine.repository.stub';
+import { createQueryRunnerStub } from '../../test-utils/doubles/mysql.service.stub';
+import { createRedisServiceStub } from '../../test-utils/doubles/redis.service.stub';
+import { createTransactionManagerStub } from '../../test-utils/doubles/transaction.manager.stub';
+import { createCaffeineIntakeFixture } from '../../test-utils/fixtures/caffeine.fixture';
 import { Mock } from '../../test-utils/types';
-import dayjs from 'dayjs';
-import utc from 'dayjs/plugin/utc';
-import isoWeek from 'dayjs/plugin/isoWeek';
+import { CaffeineRepository } from './caffeine.repository';
+import { CaffeineService } from './caffeine.service';
+import { CreateCaffeineDto } from './dto/create-caffeine.dto';
 
-dayjs.extend(utc);
-dayjs.extend(isoWeek);
+type CaffeineServiceDoubles = {
+  caffeineRepository: Mock<CaffeineRepository>;
+  brandService: Mock<BrandService>;
+  redisService: Mock<RedisService>;
+  postService: Mock<PostService>;
+  txManager: Mock<TransactionManager>;
+  queryRunner: jest.Mocked<QueryRunner>;
+};
+
+const createCaffeineService = (
+  overrides: Partial<CaffeineServiceDoubles> = {},
+): CaffeineServiceDoubles & { service: CaffeineService } => {
+  const queryRunner = overrides.queryRunner ?? createQueryRunnerStub();
+  const caffeineRepository =
+    overrides.caffeineRepository ?? createCaffeineRepositoryStub();
+  const brandService = overrides.brandService ?? createBrandServiceStub();
+  const redisService = overrides.redisService ?? createRedisServiceStub();
+  const postService = overrides.postService ?? {
+    getPostByIntakeId: jest.fn(),
+    deletePost: jest.fn(),
+  };
+  const txManager =
+    overrides.txManager ?? createTransactionManagerStub(queryRunner);
+
+  const service = new CaffeineService(
+    caffeineRepository as unknown as CaffeineRepository,
+    brandService as unknown as BrandService,
+    redisService as unknown as RedisService,
+    postService as unknown as PostService,
+    txManager as unknown as TransactionManager,
+  );
+
+  return {
+    service,
+    caffeineRepository,
+    brandService,
+    redisService,
+    postService,
+    txManager,
+    queryRunner,
+  };
+};
+
+const intakeDto: CreateCaffeineDto = {
+  brandId: 'Starbucks',
+  caffeine: 200,
+  productName: 'Latte',
+  size: 'Grande',
+};
 
 describe('CaffeineService', () => {
-  let service: CaffeineService;
-  let caffeineRepository: Mock<CaffeineRepository>;
-  let brandService: Mock<BrandService>;
-  let postService: Mock<PostService>;
-  let queryRunner: jest.Mocked<QueryRunner>;
-  let txManager: Mock<TransactionManager>;
-
-  beforeEach(async () => {
-    const repoMock = createCaffeineRepositoryMock();
-    queryRunner = repoMock.getQueryRunner!() as jest.Mocked<QueryRunner>;
-    txManager = createTransactionManagerMock();
-
-    txManager.run!.mockImplementation(async (work, options) => {
-      await queryRunner.startTransaction();
-      try {
-        const result = await work(queryRunner);
-        await queryRunner.commitTransaction();
-        return result;
-      } catch (error) {
-        await queryRunner.rollbackTransaction();
-        if (error instanceof HttpException) {
-          throw error;
-        }
-        throw new InternalServerErrorException(options?.message);
-      } finally {
-        await queryRunner.release();
-      }
-    });
-
-    const module: TestingModule = await Test.createTestingModule({
-      providers: [
-        CaffeineService,
-        {
-          provide: CaffeineRepository,
-          useValue: repoMock,
-        },
-        {
-          provide: TransactionManager,
-          useValue: txManager,
-        },
-        {
-          provide: BrandService,
-          useValue: {
-            resolveBrandId: jest.fn(),
-            resolveBrandName: jest.fn(),
-          },
-        },
-        { provide: RedisService, useValue: createRedisServiceMock() },
-        {
-          provide: PostService,
-          useValue: {
-            getPostByIntakeId: jest.fn(),
-            deletePost: jest.fn(),
-          },
-        },
-      ],
-    }).compile();
-
-    service = module.get<CaffeineService>(CaffeineService);
-    caffeineRepository = module.get(CaffeineRepository);
-    brandService = module.get(BrandService);
-    postService = module.get(PostService);
-
-    caffeineRepository.getQueryRunner!.mockReturnValue(queryRunner);
-  });
-
-  it('should be defined', () => {
-    expect(service).toBeDefined();
-  });
-
   describe('logIntake', () => {
-    const dto: CreateCaffeineDto = {
-      brandId: 'Starbucks',
-      caffeine: 200,
-      productName: 'Latte',
-      size: 'Grande',
-    };
+    it('rejects the intake when the brand cannot be resolved', async () => {
+      const doubles = createCaffeineService();
+      doubles.brandService.resolveBrandId!.mockResolvedValue(null);
 
-    it('should throw BadRequestException if brand not resolved', async () => {
-      brandService.resolveBrandId!.mockResolvedValue(null);
-      await expect(service.logIntake('user-1', dto)).rejects.toThrow(
-        BadRequestException,
+      await expect(
+        doubles.service.logIntake('user-1', intakeDto),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(doubles.caffeineRepository.insertIntake).not.toHaveBeenCalled();
+    });
+
+    it('inserts the intake with the resolved brand and defaulted shot and intensity', async () => {
+      const doubles = createCaffeineService();
+      doubles.brandService.resolveBrandId!.mockResolvedValue(1);
+
+      await doubles.service.logIntake('user-1', intakeDto);
+
+      expect(doubles.caffeineRepository.insertIntake).toHaveBeenCalledWith(
+        {
+          user_id: 'user-1',
+          brand_id: 1,
+          caffeine: 200,
+          size: 'Grande',
+          shot: 0,
+          intensity: '기본',
+          product_name: 'Latte',
+        },
+        doubles.queryRunner,
       );
     });
 
-    it('should log intake and update stats successfully', async () => {
-      brandService.resolveBrandId!.mockResolvedValue(1);
-      caffeineRepository.insertIntake!.mockResolvedValue(123);
+    it('adds the caffeine to the author daily total and commits', async () => {
+      const doubles = createCaffeineService();
+      doubles.brandService.resolveBrandId!.mockResolvedValue(1);
 
-      const result = await service.logIntake('user-1', dto);
+      await doubles.service.logIntake('user-1', intakeDto);
 
-      expect(queryRunner.startTransaction).toHaveBeenCalled();
-      expect(caffeineRepository.insertIntake).toHaveBeenCalled();
-      expect(caffeineRepository.updateUserStatsSum).toHaveBeenCalledWith(
-        'user-1',
-        200,
-        queryRunner,
-      );
-      expect(queryRunner.commitTransaction).toHaveBeenCalled();
+      expect(
+        doubles.caffeineRepository.updateUserStatsSum,
+      ).toHaveBeenCalledWith('user-1', 200, doubles.queryRunner);
+      expect(doubles.queryRunner.commitTransaction).toHaveBeenCalled();
+    });
+
+    it('returns the id of the new intake', async () => {
+      const doubles = createCaffeineService();
+      doubles.brandService.resolveBrandId!.mockResolvedValue(1);
+      doubles.caffeineRepository.insertIntake!.mockResolvedValue(123);
+
+      const result = await doubles.service.logIntake('user-1', intakeDto);
+
       expect(result).toBe(123);
+    });
+
+    it('invalidates the caches that show the intake after committing', async () => {
+      const doubles = createCaffeineService();
+      doubles.brandService.resolveBrandId!.mockResolvedValue(1);
+      const monthKey = DateUtil.getMonthKey(DateUtil.nowKst());
+
+      await doubles.service.logIntake('user-1', intakeDto);
+
+      expect(doubles.redisService.del).toHaveBeenCalledWith([
+        REDIS_KEYS.CAFFEINE.TODAY('user-1'),
+        REDIS_KEYS.CAFFEINE.MONTHLY('user-1', monthKey),
+        REDIS_KEYS.USER.PROFILE('user-1'),
+        REDIS_KEYS.USER.STATS('user-1'),
+      ]);
+    });
+
+    it('moves the brand ranking up by one', async () => {
+      const doubles = createCaffeineService();
+      doubles.brandService.resolveBrandId!.mockResolvedValue(1);
+
+      await doubles.service.logIntake('user-1', intakeDto);
+
+      expect(doubles.redisService.zincrby).toHaveBeenCalledWith(
+        REDIS_KEYS.BRAND.RANKING_ALL,
+        1,
+        1,
+      );
     });
   });
 
   describe('deleteIntake', () => {
-    it('should throw NotFoundException if intake does not exist', async () => {
-      caffeineRepository.findById!.mockResolvedValue(null);
-      await expect(service.deleteIntake('user-1', 1)).rejects.toThrow(
-        NotFoundException,
-      );
+    it('rejects the deletion when the intake does not exist', async () => {
+      const doubles = createCaffeineService();
+      doubles.caffeineRepository.findById!.mockResolvedValue(null);
+
+      await expect(
+        doubles.service.deleteIntake('user-1', 1),
+      ).rejects.toThrow(NotFoundException);
+
+      expect(doubles.caffeineRepository.softDeleteIntake).not.toHaveBeenCalled();
     });
 
-    it('should throw UnauthorizedException if user does not own intake', async () => {
-      caffeineRepository.findById!.mockResolvedValue({
-        user_id: 'other-user',
-        caffeine: 0,
-        brand_id: 0,
-        created_at: new Date(),
-      });
-      await expect(service.deleteIntake('user-1', 1)).rejects.toThrow(
-        UnauthorizedException,
+    it('rejects the deletion when the intake belongs to another user', async () => {
+      const doubles = createCaffeineService();
+      doubles.caffeineRepository.findById!.mockResolvedValue(
+        createCaffeineIntakeFixture({ user_id: 'other-user' }),
       );
+
+      await expect(
+        doubles.service.deleteIntake('user-1', 1),
+      ).rejects.toThrow(UnauthorizedException);
+
+      expect(doubles.caffeineRepository.softDeleteIntake).not.toHaveBeenCalled();
     });
 
-    it('should delegate to postService if associated post exists', async () => {
-      const intake = createCaffeineIntakeFixture({ user_id: 'user-1' });
-      caffeineRepository.findById!.mockResolvedValue(intake);
-      postService.getPostByIntakeId!.mockResolvedValue('post-123');
-
-      await service.deleteIntake('user-1', 1);
-
-      expect(postService.deletePost).toHaveBeenCalledWith('user-1', 'post-123');
-      expect(caffeineRepository.softDeleteIntake).not.toHaveBeenCalled();
-    });
-
-    it('should delete standalone intake successfully', async () => {
-      const intake = createCaffeineIntakeFixture({
-        user_id: 'user-1',
-        caffeine: 150,
-      });
-      caffeineRepository.findById!.mockResolvedValue(intake);
-      postService.getPostByIntakeId!.mockResolvedValue(null);
-
-      await service.deleteIntake('user-1', 1);
-
-      expect(caffeineRepository.softDeleteIntake).toHaveBeenCalledWith(
-        1,
-        queryRunner,
+    it('deletes the whole post when the intake has one attached', async () => {
+      const doubles = createCaffeineService();
+      doubles.caffeineRepository.findById!.mockResolvedValue(
+        createCaffeineIntakeFixture({ user_id: 'user-1' }),
       );
-      expect(caffeineRepository.updateUserStatsSum).toHaveBeenCalledWith(
+      doubles.postService.getPostByIntakeId!.mockResolvedValue('post-123');
+
+      await doubles.service.deleteIntake('user-1', 1);
+
+      expect(doubles.postService.deletePost).toHaveBeenCalledWith(
         'user-1',
-        -150,
-        queryRunner,
+        'post-123',
       );
-      expect(queryRunner.commitTransaction).toHaveBeenCalled();
+      expect(doubles.caffeineRepository.softDeleteIntake).not.toHaveBeenCalled();
+    });
+
+    it('soft-deletes a standalone intake and subtracts its caffeine in one transaction', async () => {
+      const doubles = createCaffeineService();
+      doubles.caffeineRepository.findById!.mockResolvedValue(
+        createCaffeineIntakeFixture({ user_id: 'user-1', caffeine: 150 }),
+      );
+      doubles.postService.getPostByIntakeId!.mockResolvedValue(null);
+
+      await doubles.service.deleteIntake('user-1', 1);
+
+      expect(doubles.caffeineRepository.softDeleteIntake).toHaveBeenCalledWith(
+        1,
+        doubles.queryRunner,
+      );
+      expect(
+        doubles.caffeineRepository.updateUserStatsSum,
+      ).toHaveBeenCalledWith('user-1', -150, doubles.queryRunner);
+      expect(doubles.queryRunner.commitTransaction).toHaveBeenCalled();
+    });
+
+    it('moves the brand ranking down for the deleted standalone intake', async () => {
+      const doubles = createCaffeineService();
+      doubles.caffeineRepository.findById!.mockResolvedValue(
+        createCaffeineIntakeFixture({ user_id: 'user-1', brand_id: 4 }),
+      );
+      doubles.postService.getPostByIntakeId!.mockResolvedValue(null);
+
+      await doubles.service.deleteIntake('user-1', 1);
+
+      expect(doubles.redisService.zincrby).toHaveBeenCalledWith(
+        REDIS_KEYS.BRAND.RANKING_ALL,
+        -1,
+        4,
+      );
     });
   });
 
   describe('getTodayConsumption', () => {
-    it('should return 0s if no consumption found', async () => {
-      caffeineRepository.findTodayConsumption!.mockResolvedValue(null);
-      const result = await service.getTodayConsumption('user-1');
+    it('reports an empty day when nothing was logged', async () => {
+      const doubles = createCaffeineService();
+      doubles.caffeineRepository.findTodayConsumption!.mockResolvedValue(null);
+
+      const result = await doubles.service.getTodayConsumption('user-1');
+
       expect(result.todayCaffeine).toBe(0);
       expect(result.items).toEqual([]);
     });
 
-    it('should return aggregated consumption', async () => {
-      caffeineRepository.findTodayConsumption!.mockResolvedValue({
+    it('returns the aggregated total and the drink items', async () => {
+      const doubles = createCaffeineService();
+      doubles.caffeineRepository.findTodayConsumption!.mockResolvedValue({
         caffeine_sum: 300,
         cup_count: 2,
         items: [
           { brandName: 'Starbucks', caffeine: 150 },
           { brandName: 'Mega', caffeine: 150 },
         ],
-      });
+      } as never);
 
-      const result = await service.getTodayConsumption('user-1');
+      const result = await doubles.service.getTodayConsumption('user-1');
+
       expect(result.todayCaffeine).toBe(300);
       expect(result.items).toHaveLength(2);
     });
   });
 
   describe('getIntakeTrend', () => {
-    it('should aggregate chart, metrics, threshold, and ranking correctly (Weekly)', async () => {
-      const dateStr = '2026-05-02'; // Saturday
-      const intakes = [
+    it('aggregates a weekly trend from the intakes in range', async () => {
+      const doubles = createCaffeineService();
+      doubles.caffeineRepository.findDetailedIntakesInRange!.mockResolvedValue([
         {
           id: 1,
           caffeine: 450,
@@ -233,20 +286,55 @@ describe('CaffeineService', () => {
           brand_id: 2,
           brand_name: 'Mega',
         },
-      ];
-      caffeineRepository.findDetailedIntakesInRange!.mockResolvedValue(intakes);
+      ] as never);
 
-      const result = await service.getIntakeTrend('user-1', dateStr, 'weekly');
+      const result = await doubles.service.getIntakeTrend(
+        'user-1',
+        '2026-05-02',
+        'weekly',
+      );
 
-      expect(result.metrics.sum).toBe(3); // Total cups
-      expect(result.metrics.totalDays).toBe(2); // May 1, May 2
-      expect(result.threshold.excessiveCount).toBe(1); // May 1 (450mg)
-      expect(result.threshold.moderateCount).toBe(1); // May 2 (150+200=350mg)
-      expect(result.ranking[0].brand).toBe('Starbucks');
-      expect(result.ranking[0].cups).toBe(2);
-      expect(result.ranking[1].brand).toBe('Mega');
-      expect(result.ranking[1].cups).toBe(1);
-      expect(result.chart).toHaveLength(7); // 6 previous + 1 current
+      expect(result.metrics.sum).toBe(3);
+      expect(result.metrics.totalDays).toBe(2);
+      expect(result.threshold.excessiveCount).toBe(1);
+      expect(result.threshold.moderateCount).toBe(1);
+      expect(result.chart).toHaveLength(7);
+    });
+
+    it('ranks brands by the number of cups in the trend', async () => {
+      const doubles = createCaffeineService();
+      doubles.caffeineRepository.findDetailedIntakesInRange!.mockResolvedValue([
+        {
+          id: 1,
+          caffeine: 450,
+          created_at: new Date('2026-05-01T10:00:00Z'),
+          brand_id: 1,
+          brand_name: 'Starbucks',
+        },
+        {
+          id: 2,
+          caffeine: 150,
+          created_at: new Date('2026-05-02T10:00:00Z'),
+          brand_id: 1,
+          brand_name: 'Starbucks',
+        },
+        {
+          id: 3,
+          caffeine: 200,
+          created_at: new Date('2026-05-02T14:00:00Z'),
+          brand_id: 2,
+          brand_name: 'Mega',
+        },
+      ] as never);
+
+      const result = await doubles.service.getIntakeTrend(
+        'user-1',
+        '2026-05-02',
+        'weekly',
+      );
+
+      expect(result.ranking[0]).toMatchObject({ brand: 'Starbucks', cups: 2 });
+      expect(result.ranking[1]).toMatchObject({ brand: 'Mega', cups: 1 });
     });
   });
 });
