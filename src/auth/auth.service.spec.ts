@@ -1,75 +1,109 @@
-import { Test, TestingModule } from '@nestjs/testing';
-import { AuthService } from './auth.service';
-import { JwtService } from '@nestjs/jwt';
+import { HttpStatus, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { JwtService } from '@nestjs/jwt';
 import { UserService } from '../modules/user/user.service';
 import { RedisService } from '../providers/redis/redis.service';
-import { createJwtServiceMock } from '../test-utils/mocks/jwt.service.mock';
-import { createConfigServiceMock } from '../test-utils/mocks/config.service.mock';
-import { createRedisServiceMock } from '../test-utils/mocks/redis.service.mock';
-import { createUserServiceMock } from '../test-utils/mocks/user.service.mock';
+import { createConfigServiceStub } from '../test-utils/doubles/config.service.stub';
+import { createJwtServiceStub } from '../test-utils/doubles/jwt.service.stub';
+import { createRedisServiceStub } from '../test-utils/doubles/redis.service.stub';
+import { createUserServiceStub } from '../test-utils/doubles/user.service.stub';
 import { createUserRowFixture } from '../test-utils/fixtures/user.fixture';
-import { UnauthorizedException, HttpStatus } from '@nestjs/common';
-import { OAuthUser } from './interfaces/oauth-user.interface';
 import { Mock } from '../test-utils/types';
+import { AuthService } from './auth.service';
+import { OAuthUser } from './interfaces/oauth-user.interface';
+
+type AuthServiceDoubles = {
+  jwtService: Mock<JwtService>;
+  configService: Mock<ConfigService>;
+  userService: Mock<UserService>;
+  redisService: Mock<RedisService>;
+};
+
+const createAuthService = (
+  overrides: Partial<AuthServiceDoubles> = {},
+): AuthServiceDoubles & { service: AuthService } => {
+  const jwtService = overrides.jwtService ?? createJwtServiceStub();
+  const configService = overrides.configService ?? createConfigServiceStub();
+  const userService = overrides.userService ?? createUserServiceStub();
+  const redisService = overrides.redisService ?? createRedisServiceStub();
+
+  const service = new AuthService(
+    jwtService as unknown as JwtService,
+    configService as unknown as ConfigService,
+    userService as unknown as UserService,
+    redisService as unknown as RedisService,
+  );
+
+  return { service, jwtService, configService, userService, redisService };
+};
+
+const user = createUserRowFixture();
+const oauthUser: OAuthUser = {
+  email: 'test@example.com',
+  provider: 'google',
+};
+
+const signAccessAndRefresh = (doubles: AuthServiceDoubles) => {
+  doubles.jwtService.signAsync!
+    .mockResolvedValueOnce('access-token')
+    .mockResolvedValueOnce('refresh-token');
+};
 
 describe('AuthService', () => {
-  let service: AuthService;
-  let jwtService: Mock<JwtService>;
-  let userService: Mock<UserService>;
-  let redisService: Mock<RedisService>;
-
-  const mockUser = createUserRowFixture();
-
-  beforeEach(async () => {
-    const module: TestingModule = await Test.createTestingModule({
-      providers: [
-        AuthService,
-        { provide: JwtService, useValue: createJwtServiceMock() },
-        { provide: ConfigService, useValue: createConfigServiceMock() },
-        { provide: UserService, useValue: createUserServiceMock() },
-        { provide: RedisService, useValue: createRedisServiceMock() },
-      ],
-    }).compile();
-
-    service = module.get<AuthService>(AuthService);
-    jwtService = module.get(JwtService);
-    userService = module.get(UserService);
-    redisService = module.get(RedisService);
-  });
-
-  it('should be defined', () => {
-    expect(service).toBeDefined();
-  });
-
   describe('validateToken', () => {
-    it('should verify and return payload', async () => {
+    it('verifies the token with the access secret and returns its payload', async () => {
+      const doubles = createAuthService();
       const payload = { sub: 'test-user-uuid' };
-      jwtService.verifyAsync!.mockResolvedValue(payload);
+      doubles.jwtService.verifyAsync!.mockResolvedValue(payload);
 
-      const result = await service.validateToken('valid-token');
+      const result = await doubles.service.validateToken('valid-token');
 
-      expect(jwtService.verifyAsync).toHaveBeenCalledWith('valid-token', {
-        secret: 'test-access-secret',
-      });
+      expect(doubles.jwtService.verifyAsync).toHaveBeenCalledWith(
+        'valid-token',
+        { secret: 'test-access-secret' },
+      );
       expect(result).toEqual(payload);
     });
   });
 
   describe('login', () => {
-    it('should sign tokens and store refresh token in redis', async () => {
-      jwtService
-        .signAsync!.mockResolvedValueOnce('access-token')
-        .mockResolvedValueOnce('refresh-token');
+    it('signs a 5 minute access token and a 7 day refresh token for the user', async () => {
+      const doubles = createAuthService();
+      signAccessAndRefresh(doubles);
 
-      const result = await service.login(mockUser);
+      await doubles.service.login(user);
 
-      expect(jwtService.signAsync).toHaveBeenCalledTimes(2);
-      expect(redisService.set).toHaveBeenCalledWith(
-        `refresh_token:${mockUser.public_id}`,
+      expect(doubles.jwtService.signAsync).toHaveBeenNthCalledWith(
+        1,
+        { sub: user.public_id },
+        { secret: 'test-access-secret', expiresIn: '5m' },
+      );
+      expect(doubles.jwtService.signAsync).toHaveBeenNthCalledWith(
+        2,
+        { sub: user.public_id },
+        { secret: 'test-refresh-secret', expiresIn: '7d' },
+      );
+    });
+
+    it('stores the refresh token under the user key for seven days', async () => {
+      const doubles = createAuthService();
+      signAccessAndRefresh(doubles);
+
+      await doubles.service.login(user);
+
+      expect(doubles.redisService.set).toHaveBeenCalledWith(
+        `refresh_token:${user.public_id}`,
         'refresh-token',
         7 * 24 * 60 * 60,
       );
+    });
+
+    it('returns both issued tokens', async () => {
+      const doubles = createAuthService();
+      signAccessAndRefresh(doubles);
+
+      const result = await doubles.service.login(user);
+
       expect(result).toEqual({
         accessToken: 'access-token',
         refreshToken: 'refresh-token',
@@ -78,27 +112,27 @@ describe('AuthService', () => {
   });
 
   describe('refresh', () => {
-    it('should throw UnauthorizedException if tokens do not match', async () => {
-      redisService.get!.mockResolvedValue('different-token');
+    it('rejects a refresh token that does not match the stored one', async () => {
+      const doubles = createAuthService();
+      doubles.redisService.get!.mockResolvedValue('different-token');
 
-      await expect(service.refresh(mockUser, 'current-token')).rejects.toThrow(
-        UnauthorizedException,
-      );
+      await expect(
+        doubles.service.refresh(user, 'current-token'),
+      ).rejects.toThrow(UnauthorizedException);
     });
 
-    it('should return new tokens if valid (Deep Configuration)', async () => {
-      redisService.get!.mockResolvedValue('valid-refresh-token');
-      jwtService
-        .signAsync!.mockResolvedValueOnce('new-access-token')
+    it('issues a new token pair when the refresh token matches', async () => {
+      const doubles = createAuthService();
+      doubles.redisService.get!.mockResolvedValue('valid-refresh-token');
+      doubles.jwtService.signAsync!
+        .mockResolvedValueOnce('new-access-token')
         .mockResolvedValueOnce('new-refresh-token');
-      redisService.set!.mockResolvedValue('OK');
 
-      const result = await service.refresh(mockUser, 'valid-refresh-token');
+      const result = await doubles.service.refresh(user, 'valid-refresh-token');
 
-      expect(jwtService.signAsync).toHaveBeenCalledTimes(2);
       expect(result.accessToken).toBe('new-access-token');
-      expect(redisService.set).toHaveBeenCalledWith(
-        `refresh_token:${mockUser.public_id}`,
+      expect(doubles.redisService.set).toHaveBeenCalledWith(
+        `refresh_token:${user.public_id}`,
         'new-refresh-token',
         7 * 24 * 60 * 60,
       );
@@ -106,33 +140,27 @@ describe('AuthService', () => {
   });
 
   describe('processOAuthLogin', () => {
-    const oauthUser: OAuthUser = {
-      email: 'test@example.com',
-      provider: 'google',
-    };
+    it('logs the existing user in and answers with 200 and a token pair', async () => {
+      const doubles = createAuthService();
+      doubles.userService.findByEmailAndProvider!.mockResolvedValue(user);
+      signAccessAndRefresh(doubles);
 
-    it('should login if user exists (Flow A - Deep Configuration)', async () => {
-      userService.findByEmailAndProvider!.mockResolvedValue(mockUser);
-      jwtService
-        .signAsync!.mockResolvedValueOnce('acc')
-        .mockResolvedValueOnce('ref');
-
-      const result = await service.processOAuthLogin(oauthUser);
+      const result = await doubles.service.processOAuthLogin(oauthUser);
 
       expect(result.status).toBe(HttpStatus.OK);
-      expect(result.accessToken).toBe('acc');
-      expect(redisService.set).toHaveBeenCalled();
+      expect(result.accessToken).toBe('access-token');
+      expect(result.refreshToken).toBe('refresh-token');
     });
 
-    it('should return handover token if user does not exist (Flow B)', async () => {
-      userService.findByEmailAndProvider!.mockResolvedValue(null);
-      redisService.set!.mockResolvedValue('OK');
+    it('hands over a signup token for 15 minutes when the user is new', async () => {
+      const doubles = createAuthService();
+      doubles.userService.findByEmailAndProvider!.mockResolvedValue(null);
 
-      const result = await service.processOAuthLogin(oauthUser);
+      const result = await doubles.service.processOAuthLogin(oauthUser);
 
       expect(result.status).toBe(HttpStatus.CREATED);
-      expect(result.socialToken).toBe('test-nanoid');
-      expect(redisService.set).toHaveBeenCalledWith(
+      expect(result.socialEmail).toBe('test@example.com');
+      expect(doubles.redisService.set).toHaveBeenCalledWith(
         'auth_handover:test-nanoid',
         oauthUser,
         900,

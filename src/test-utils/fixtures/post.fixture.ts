@@ -1,8 +1,5 @@
 import { PostRow, PostStatsRow } from '../../modules/post/entities/post.entity';
-import {
-  PostDetailRow,
-  PostFeedRow,
-} from '../../modules/post/entities/post-query.entity';
+import { PostDetailRow } from '../../modules/post/entities/post-query.entity';
 
 export const createPostRowFixture = (
   overrides?: Partial<PostRow>,
@@ -39,6 +36,7 @@ export const createPostDetailRowFixture = (
 export const createPostStatsRowFixture = (
   overrides?: Partial<PostStatsRow>,
 ): PostStatsRow => ({
+  id: 1,
   post_id: 'post-123',
   like_count: 0,
   comment_count: 0,

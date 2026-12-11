@@ -7,7 +7,7 @@ import {
   Res,
   UseGuards,
 } from '@nestjs/common';
-import { Request, Response } from 'express';
+import type { Request, Response } from 'express';
 import { GoogleAuthGuard } from './guard/google-auth.guard';
 import { KakaoAuthGuard } from './guard/kakao-auth.guard';
 import { JwtAuthGuard } from './guard/jwt-auth.guard';
@@ -91,7 +91,7 @@ export class AuthController {
     );
 
     this.setRefreshTokenCookie(res, refreshToken);
-    return res.send({ accessToken: `Bearer ${accessToken}` });
+    return res.json({ accessToken: `Bearer ${accessToken}` });
   }
 
   @Post('logout')
@@ -101,7 +101,7 @@ export class AuthController {
   async logout(@GetUser('public_id') userId: string, @Res() res: Response) {
     await this.authService.logout(userId);
     res.clearCookie('refreshToken', this.getCookieOptions());
-    return res.send({ message: 'Logged out successfully' });
+    return { message: 'Logged out successfully' };
   }
 
   private setRefreshTokenCookie(res: Response, token: string) {

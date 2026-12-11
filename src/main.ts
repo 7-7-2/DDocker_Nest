@@ -19,6 +19,7 @@ async function bootstrap() {
         'Cache-Control',
         'Access-Control-Allow-Origin',
         'Connection',
+        'Idempotency-Key',
       ],
       credentials: true,
       optionsSuccessStatus: 204,

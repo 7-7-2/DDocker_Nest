@@ -18,7 +18,6 @@ import { CaffeineRepository } from '../caffeine/caffeine.repository';
 import { UserProfilePostsResponseDto } from '../user/dto/user-profile-posts.dto';
 import { BrandService } from '../brand/brand.service';
 import { REDIS_KEYS } from '../../common/constants/redis-keys';
-import { DateUtil } from '../../common/utils/date.util';
 import { TransactionManager } from '../../common/database/transaction.manager';
 
 @Injectable()
@@ -79,10 +78,10 @@ export class PostService {
     );
 
     await this.redisService.del([
-      REDIS_KEYS.USER.STATS(userId),
       REDIS_KEYS.USER.POSTS(userId, 'grid'),
       REDIS_KEYS.USER.POSTS(userId, 'list'),
     ]);
+    await this.caffeineService.invalidateIntakeCaches(userId);
 
     this.logger.log(`Post ${dto.postId} registered for user ${userId}`);
   }
@@ -138,23 +137,16 @@ export class PostService {
       },
     );
 
-    // Clear common post caches
     await this.redisService.del([
-      REDIS_KEYS.USER.STATS(userId),
       REDIS_KEYS.POST.DETAIL(postId),
       REDIS_KEYS.POST.STATS(postId),
       REDIS_KEYS.USER.POSTS(userId, 'grid'),
       REDIS_KEYS.USER.POSTS(userId, 'list'),
     ]);
-
-    // NEW: Clear caffeine caches to update main page / stats immediately
-    const intakeDate = DateUtil.toKst(post.created_at);
-    const monthKey = DateUtil.getMonthKey(intakeDate);
-    await this.redisService.del([
-      REDIS_KEYS.CAFFEINE.TODAY(userId),
-      REDIS_KEYS.CAFFEINE.MONTHLY(userId, monthKey),
-      REDIS_KEYS.USER.PROFILE(userId),
-    ]);
+    await this.caffeineService.invalidateIntakeCaches(
+      userId,
+      post.created_at,
+    );
 
     await this.caffeineService.updateBrandRanking(
       post.brand_id,

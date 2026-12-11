@@ -73,7 +73,7 @@ export class CaffeineService {
       );
     }
 
-    return await this.txManager.run(
+    const intakeId = await this.txManager.run(
       async (queryRunner) => {
         return await this.performLogIntake(userId, dto, brandId, queryRunner);
       },
@@ -83,6 +83,11 @@ export class CaffeineService {
         message: 'Failed to record caffeine intake',
       },
     );
+
+    await this.invalidateIntakeCaches(userId);
+    await this.updateBrandRanking(brandId, 1);
+
+    return intakeId;
   }
 
   private async performLogIntake(
@@ -109,9 +114,6 @@ export class CaffeineService {
       dto.caffeine,
       queryRunner,
     );
-
-    await this.invalidateCaffeineCaches(userId);
-    await this.updateBrandRanking(brandId, 1);
 
     this.logger.log(`Intake ${intakeId} logged for user ${userId}`);
     return intakeId;
@@ -149,7 +151,7 @@ export class CaffeineService {
       },
     );
 
-    await this.invalidateCaffeineCaches(userId, intake.created_at);
+    await this.invalidateIntakeCaches(userId, intake.created_at);
     await this.updateBrandRanking(intake.brand_id, -1, intake.created_at);
 
     this.logger.log(`Standalone intake ${intakeId} deleted for user ${userId}`);
@@ -159,10 +161,15 @@ export class CaffeineService {
     return await this.postService.getPostByIntakeId(intakeId);
   }
 
-  private async invalidateCaffeineCaches(
+  /**
+   * Drops every cache derived from the user's intake rows. Callers must invoke
+   * this only after their transaction commits; the intake views read through
+   * this service rely on it to see the new state.
+   */
+  async invalidateIntakeCaches(
     userId: string,
     date?: Date | dayjs.Dayjs,
-  ) {
+  ): Promise<void> {
     const targetDate = date ? DateUtil.toKst(date) : DateUtil.nowKst();
 
     const calendarMonthKey = DateUtil.getMonthKey(targetDate);
